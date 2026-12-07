@@ -136,6 +136,7 @@ const DEFAULT_SETTINGS = {
   dice: { anim3d: true, catchDiceRoller: true, initiativeInTray: true, history: [] },
   sound: { volume: 80, fade: 1200 },
   session: { minutes: 240, warn: 30, chime: true, startedAt: null, elapsed: 0, warned: false, over: false },
+  atlas: { fullscreen: false, speed: 450 },
   showCombatBar: true,
   templates: [],
   openOnStart: false,
@@ -589,9 +590,10 @@ const TILE_SIZES = {
   clocks: { w: 400, h: 480 },
   tables: { w: 460, h: 520 },
   diary: { w: 440, h: 440 },
+  atlas: { w: 560, h: 380 },
 };
-const TILE_ICONS = { note: "file-text", section: "heading", part: "text-select", map: "map", party: "users", diary: "notebook-pen", combat: "swords", dice: "dices", sticky: "sticky-note", checklist: "list-checks", sound: "audio-lines", clocks: "hourglass", tables: "dices", grid: "table" };
-const ALWAYS_OPEN = ["party", "diary", "combat", "dice", "sticky", "checklist", "sound", "clocks", "tables", "grid"];
+const TILE_ICONS = { note: "file-text", section: "heading", part: "text-select", map: "map", party: "users", diary: "notebook-pen", combat: "swords", dice: "dices", sticky: "sticky-note", checklist: "list-checks", sound: "audio-lines", clocks: "hourglass", tables: "dices", grid: "table", atlas: "map-pinned" };
+const ALWAYS_OPEN = ["party", "diary", "combat", "dice", "sticky", "checklist", "sound", "clocks", "tables", "grid", "atlas"];
 const STICKY_COLORS = { yellow: "Yellow", pink: "Pink", blue: "Blue", green: "Green", orange: "Orange" };
 const STICKY_SIZES = { s: ["Small", 0.8], m: ["Medium", 1], l: ["Large", 1.3], xl: ["Extra large", 1.7] }; // shown open unless shrunk
 
@@ -3253,6 +3255,504 @@ class CombatBuilder extends Modal {
 /* The screen view                                                     */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Atlas VTT scene inside a tile                                       */
+/* ------------------------------------------------------------------ */
+
+const ATLAS_VIEW = "atlas-vtt";
+const ATLAS_DASH = "atlas-vtt-dashboard";
+
+/**
+ * The Atlas tile shows Atlas itself: the open **scene**, or Atlas' **dashboard**
+ * (campaigns, scenes, compendium) when no scene is open — and switches by
+ * itself when a scene is opened or closed.
+ *
+ * Atlas keeps exactly one scene view, and only in the main window (it closes
+ * or moves back any other). So the GM screen never opens a copy: it takes the
+ * real view's box (`leaf.containerEl`) and shows it inside the tile. The leaf
+ * itself stays where it is in the workspace, so Atlas, its player window and
+ * Roll for Initiative's Atlas sync all still find it.
+ *  - docked:     the box sits in the tile's slot (a live, click-protected preview)
+ *  - maximized:  the box sits in a full-window layer on top of everything, and
+ *                it is the active tab (its commands and hotkeys work)
+ *  - home:       back in its own tab, as Atlas left it
+ */
+class AtlasDock {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.app = plugin.app;
+    this.leaf = null; // the Atlas leaf we show (scene or dashboard)
+    this.kind = null; // "scene" | "dash"
+    this.slot = null; // the tile's slot
+    this.view = null; // the GM screen view that has the slot
+    this.tile = null;
+    this.home = null; // { parent, next } in that leaf's tab group
+    this.full = null; // full-window layer while maximized
+    this.busy = false;
+    this.syncing = false;
+    this.again = false;
+    this.observer = null;
+    this.wentFullscreen = false;
+  }
+
+  /* ---------- finding Atlas ---------- */
+
+  inMain(l) {
+    const ws = this.app.workspace;
+    try { return !ws.rootSplit || typeof l.getContainer !== "function" || l.getContainer() === ws.rootSplit; } catch (e) { return true; }
+  }
+
+  /** Atlas' scene view in the main window (not a player view), with or without a scene. */
+  findLeaf() {
+    for (const l of this.app.workspace.getLeavesOfType(ATLAS_VIEW)) {
+      if (!this.inMain(l)) continue;
+      try {
+        const st = l.view && typeof l.view.getStore === "function" ? l.view.getStore().getState() : null;
+        if (st && st.isPlayerView) continue;
+      } catch (e) { /* keep it */ }
+      return l;
+    }
+    return null;
+  }
+
+  /** The scene view, only if it shows a scene. */
+  sceneLeaf() {
+    const l = this.findLeaf();
+    return l && this.sceneOf(l) ? l : null;
+  }
+
+  findDash() {
+    return this.app.workspace.getLeavesOfType(ATLAS_DASH).find((l) => this.inMain(l)) || null;
+  }
+
+  /** The scene Atlas shows, or null when its view is empty. */
+  sceneOf(leaf) {
+    const v = leaf && leaf.view;
+    if (!v) return null;
+    if (typeof v.currentMapFilePath === "string" && v.currentMapFilePath) return v.currentMapFilePath;
+    if (v.file && v.file.path) return v.file.path;
+    try {
+      const ts = v.tabMetaStore && v.tabMetaStore.getState();
+      const tab = ts && Array.isArray(ts.tabs) ? ts.tabs.find((x) => x.id === ts.activeTabId) || ts.tabs[0] : null;
+      if (tab && tab.filePath) return tab.filePath;
+    } catch (e) { /* fine */ }
+    return null;
+  }
+
+  /** A new Atlas tab next to the GM screen, without switching to it. */
+  async openBeside(state) {
+    const ws = this.app.workspace;
+    const own = this.view && this.view.leaf;
+    const parent = own && own.parent;
+    let leaf;
+    if (parent && typeof ws.createLeafInParent === "function" && this.inMain(own)) {
+      leaf = ws.createLeafInParent(parent, (parent.children || []).indexOf(own) + 1);
+    } else {
+      leaf = ws.getLeaf("tab");
+    }
+    await leaf.setViewState(Object.assign({ active: false }, state));
+    if (own && !this.full) ws.setActiveLeaf(own, { focus: false });
+    return leaf;
+  }
+
+  /** Atlas' dashboard: the open one, or a new tab with it. */
+  async openDash() {
+    let dash = this.findDash();
+    if (dash) return dash;
+    if (!this.app.plugins || !this.app.plugins.plugins || !this.app.plugins.plugins["atlas-vtt"]) return null;
+    this.busy = true;
+    try {
+      await this.openBeside({ type: ATLAS_DASH, state: {} });
+    } catch (e) {
+      console.error("GM screen: couldn't open the Atlas dashboard", e);
+    } finally {
+      this.busy = false;
+    }
+    return this.findDash();
+  }
+
+  /* ---------- scenes ---------- */
+
+  /** Atlas scene files in the vault, newest first. */
+  sceneFiles() {
+    return this.app.vault.getFiles().filter((f) => f.extension === "atlasmap").sort((a, b) => b.stat.mtime - a.stat.mtime);
+  }
+
+  /** Show `path` in Atlas' scene view (opening it if needed), the way Atlas
+   *  does it: its own tab if the scene is already open there, otherwise load
+   *  the file. Stays on the GM screen (or in the full view). */
+  async openScene(path) {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return false;
+    const ws = this.app.workspace;
+    const own = this.view && this.view.leaf;
+    this.busy = true;
+    try {
+      const leaf = this.findLeaf();
+      if (!leaf) {
+        await this.openBeside({ type: ATLAS_VIEW, state: { file: path } });
+      } else {
+        try { if (typeof leaf.loadIfDeferred === "function") await leaf.loadIfDeferred(); } catch (e) { /* older Obsidian */ }
+        const v = leaf.view;
+        const tab = v && v.tabMetaStore ? v.tabMetaStore.getState().getTabByFilePath(path) : null;
+        if (tab && typeof v.switchToTab === "function") await v.switchToTab(tab.id);
+        else if (v && typeof v.onLoadFile === "function") await v.onLoadFile(file);
+        else await leaf.setViewState({ type: ATLAS_VIEW, state: { file: path }, active: false });
+      }
+      if (own && !this.full && ws.activeLeaf !== own) ws.setActiveLeaf(own, { focus: false });
+      return true;
+    } catch (e) {
+      console.error("GM screen: couldn't open the Atlas scene", e);
+      new Notice("Couldn't open that Atlas scene.");
+      return false;
+    } finally {
+      this.busy = false;
+      this.sync();
+    }
+  }
+
+  /** Tile menu: pick a scene for Atlas to show. */
+  pickScene() {
+    const files = this.sceneFiles();
+    if (!files.length) return new Notice("There are no Atlas scenes in this vault yet. Create one in Atlas VTT first.");
+    new ListPicker(this.app, files, (f) => f.path.replace(/\.atlasmap$/, ""), (f) => this.openScene(f.path), "Pick an Atlas scene").open();
+  }
+
+  /** Atlas' dashboard couldn't be shown: offer the scene list instead. */
+  chooser(slot) {
+    slot.empty();
+    const box = slot.createDiv({ cls: "gms-atlas-msg gms-atlas-choose" });
+    const has = this.sceneFiles().length > 0;
+    box.createDiv({ text: has ? "No Atlas scene is open." : "There are no Atlas scenes in this vault yet. Create one in Atlas VTT first." });
+    if (has) {
+      const b = box.createEl("button", { cls: "mod-cta", text: "Choose a scene…" });
+      b.onclick = () => this.pickScene();
+    }
+  }
+
+  message(slot, text, err) {
+    slot.empty();
+    const m = slot.createDiv({ cls: "gms-atlas-msg", text });
+    if (err) m.addClass("is-error");
+  }
+
+  /* ---------- putting Atlas into the tile ---------- */
+
+  isOurs(el) {
+    return !!el && (el === this.full || (el.classList && el.classList.contains("gms-atlas-slot")));
+  }
+
+  viewShown(view) {
+    return !!view && !!view.containerEl && view.containerEl.isConnected && view.containerEl.offsetParent !== null;
+  }
+
+  /** The tile is drawn: show Atlas in it. */
+  async dock(slot, view, tile) {
+    this.slot = slot;
+    this.view = view;
+    if (tile) this.tile = tile;
+    if (this.full) return; // maximized: it comes back here on minimize
+    if (view.leaf && !this.inMain(view.leaf)) {
+      return this.message(slot, "Atlas can only be shown on a GM screen in the main window.");
+    }
+    if (!this.viewShown(view)) return this.message(slot, "Atlas");
+    await this.sync();
+  }
+
+  /** Make the tile (or the full view) show what it should: the scene when
+   *  one is open, otherwise the dashboard. Safe to call any time. */
+  async sync() {
+    if (this.busy) return;
+    if (this.syncing) { this.again = true; return; }
+    this.syncing = true;
+    try {
+      const host = this.full || (this.slot && this.slot.isConnected && this.viewShown(this.view) ? this.slot : null);
+      if (!host) return;
+      let want = this.sceneLeaf();
+      let kind = "scene";
+      if (!want) {
+        if (host === this.slot && !(this.leaf && this.kind === "dash")) this.message(host, "Opening Atlas…");
+        want = await this.openDash();
+        kind = "dash";
+        if (host !== (this.full || this.slot)) return; // things moved meanwhile
+      }
+      if (!want) {
+        if (!this.full) this.chooser(this.slot);
+        return;
+      }
+      try { if (typeof want.loadIfDeferred === "function") await want.loadIfDeferred(); } catch (e) { /* older Obsidian */ }
+      const el = want.containerEl;
+      if (!el) return;
+      if (this.leaf === want && el.parentElement === host) { this.kind = kind; return; }
+      if (this.leaf && this.leaf !== want) this.undock();
+      if (!this.isOurs(el.parentElement)) this.home = { parent: el.parentElement, next: el.nextSibling };
+      this.leaf = want;
+      this.kind = kind;
+      if (host === this.full) {
+        host.prepend(el);
+        // keep it the active tab, so Atlas' commands and hotkeys go to it
+        this.busy = true;
+        try { this.app.workspace.setActiveLeaf(want, { focus: true }); } finally { this.busy = false; }
+        if (el.parentElement !== host) host.prepend(el);
+      } else {
+        host.empty();
+        host.appendChild(el);
+      }
+      host.toggleClass && host.toggleClass("is-dash", kind === "dash");
+      this.show();
+      this.watch();
+      this.resized();
+      this.remember();
+    } finally {
+      this.syncing = false;
+      if (this.again) {
+        this.again = false;
+        window.setTimeout(() => this.sync(), 0);
+      }
+    }
+  }
+
+  /** The tile remembers the last scene it showed. */
+  remember() {
+    const scene = this.kind === "scene" ? this.sceneOf(this.leaf) : null;
+    if (this.tile && scene && this.tile.scene !== scene) this.plugin.updateTile(this.tile, { scene }, false);
+  }
+
+  /** Obsidian hides tabs that aren't selected (display: none). While Atlas
+   *  is in a tile or full screen it must stay visible. */
+  show() {
+    const el = this.leaf && this.leaf.containerEl;
+    if (el && this.isOurs(el.parentElement) && el.style.display === "none") el.style.display = "";
+  }
+  watch() {
+    this.unwatch();
+    if (!this.leaf) return;
+    this.observer = new MutationObserver(() => this.show());
+    this.observer.observe(this.leaf.containerEl, { attributes: true, attributeFilter: ["style"] });
+  }
+  unwatch() {
+    if (this.observer) this.observer.disconnect();
+    this.observer = null;
+  }
+  /** Tell Atlas its box changed size (it also watches itself). */
+  resized() {
+    try { if (this.leaf && typeof this.leaf.onResize === "function") this.leaf.onResize(); } catch (e) { /* fine */ }
+  }
+
+  isDocked() {
+    const el = this.leaf && this.leaf.containerEl;
+    return !!el && !!el.parentElement && el.parentElement.classList.contains("gms-atlas-slot");
+  }
+  isOursOrphan() {
+    const el = this.leaf && this.leaf.containerEl;
+    return !!el && (!el.isConnected || (el.parentElement && el.parentElement.classList.contains("gms-atlas-slot")));
+  }
+
+  /** Put the Atlas view we show back into its own tab. */
+  undock() {
+    const leaf = this.leaf;
+    const el = leaf && leaf.containerEl;
+    this.unwatch();
+    this.leaf = null;
+    this.kind = null;
+    if (!el) return;
+    const h = this.home;
+    this.home = null;
+    if (h && h.parent && h.parent.isConnected) {
+      h.parent.insertBefore(el, h.next && h.next.parentElement === h.parent ? h.next : null);
+    } else if (leaf.parent && leaf.parent.containerEl) {
+      const box = leaf.parent.containerEl.querySelector(".workspace-tab-container") || leaf.parent.containerEl;
+      box.appendChild(el);
+    }
+    // show it only if it's the selected tab of its group, like Obsidian does
+    const p = leaf.parent;
+    const selected = !p || !Array.isArray(p.children) || typeof p.currentTab !== "number" || p.children[p.currentTab] === leaf;
+    el.style.display = selected ? "" : "none";
+    try { if (typeof leaf.onResize === "function") leaf.onResize(); } catch (e) { /* fine */ }
+  }
+
+  /** After the board is drawn: no Atlas tile on this screen any more → give it back. */
+  afterRender() {
+    if (this.full) return;
+    if (this.slot && !this.slot.isConnected && this.isOursOrphan()) this.undock();
+  }
+
+  viewClosed(view) {
+    if (this.view !== view) return;
+    if (this.full) this.dropFull();
+    this.undock();
+    this.slot = null;
+    this.view = null;
+  }
+
+  /** Someone picked a tab. */
+  onActiveLeaf(leaf) {
+    if (this.busy || !leaf) return;
+    if (this.full) {
+      // a scene was opened from the dashboard in the full view → show it there
+      if (this.kind === "dash" && leaf.view && leaf.view.getViewType && leaf.view.getViewType() === ATLAS_VIEW) window.setTimeout(() => this.sync(), 50);
+      return;
+    }
+    if (this.leaf && leaf === this.leaf) {
+      // its own tab was picked: show it as a normal tab
+      if (this.isDocked() || this.isOursOrphan()) this.undock();
+      return;
+    }
+    const v = leaf.view;
+    if (v instanceof GmScreenView) {
+      // back on a GM screen: put Atlas into its tile again
+      window.setTimeout(() => {
+        const slot = v.board && v.board.querySelector(".gms-atlas-slot");
+        if (slot && !this.full) this.dock(slot, v);
+      }, 30);
+    }
+  }
+
+  /** Layout changed: a scene may have been opened or closed. */
+  check() {
+    if (this.leaf) {
+      const type = this.kind === "dash" ? ATLAS_DASH : ATLAS_VIEW;
+      if (!this.app.workspace.getLeavesOfType(type).includes(this.leaf)) {
+        // the tab we showed is gone
+        const layer = this.full;
+        if (this.leaf.containerEl && this.isOurs(this.leaf.containerEl.parentElement)) this.leaf.containerEl.remove();
+        this.unwatch();
+        this.leaf = null;
+        this.kind = null;
+        this.home = null;
+        if (!layer && this.slot && this.slot.isConnected) this.message(this.slot, "Opening Atlas…");
+      }
+    }
+    window.setTimeout(() => this.sync(), 60);
+  }
+
+  /** Once a second: a scene opened or closed inside Atlas (its own scene tabs) shows up here too. */
+  tick() {
+    if (this.busy || this.syncing) return;
+    if (!this.full && !(this.slot && this.slot.isConnected && this.viewShown(this.view))) return;
+    const scene = this.sceneLeaf();
+    const wantKind = scene ? "scene" : "dash";
+    if (wantKind !== this.kind || (scene && scene !== this.leaf)) this.sync();
+  }
+
+  /* ---------- maximize / minimize ---------- */
+
+  toggle() {
+    return this.full ? this.minimize() : this.maximize();
+  }
+
+  /** Rectangle of the tile's slot, or the middle of the window. */
+  slotRect() {
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    if (this.slot && this.slot.isConnected) {
+      const r = this.slot.getBoundingClientRect();
+      if (r.width > 4 && r.height > 4) return r;
+    }
+    return { left: W * 0.3, top: H * 0.3, width: W * 0.4, height: H * 0.4 };
+  }
+
+  animate(layer, from, to) {
+    const ms = Math.max(0, Number(this.plugin.settings.atlas && this.plugin.settings.atlas.speed) || 0);
+    if (!ms || typeof layer.animate !== "function") return Promise.resolve();
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const frame = (r) => ({
+      transform: r ? `translate(${r.left}px, ${r.top}px) scale(${r.width / W}, ${r.height / H})` : "translate(0px, 0px) scale(1, 1)",
+      borderRadius: r ? "8px" : "0px",
+    });
+    const a = layer.animate([frame(from), frame(to)], { duration: ms, easing: "cubic-bezier(0.22, 0.8, 0.24, 1)", fill: "forwards" });
+    return a.finished.then(() => a.cancel(), () => {});
+  }
+
+  async maximize() {
+    if (this.full || this.busy) return;
+    if (!this.leaf || !this.isDocked()) {
+      if (this.slot && this.view) await this.dock(this.slot, this.view);
+      if (!this.leaf || !this.isDocked()) {
+        if (this.slot && this.slot.isConnected) return this.pickScene();
+        return new Notice("Add an Atlas tile to this screen first.");
+      }
+    }
+    this.busy = true;
+    try {
+      const from = this.slotRect();
+      const el = this.leaf.containerEl;
+      const layer = document.body.createDiv({ cls: "gms-atlas-full" });
+      layer.appendChild(el);
+      const btn = layer.createEl("button", { cls: "clickable-icon gms-atlas-min", attr: { "aria-label": "Back to the GM screen" } });
+      setIcon(btn, "minimize-2");
+      btn.onclick = () => this.minimize();
+      this.full = layer;
+      this.show();
+      if (this.slot) this.message(this.slot, "Atlas is open full screen.");
+      if (this.plugin.settings.atlas.fullscreen && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+        try { await document.documentElement.requestFullscreen(); this.wentFullscreen = true; } catch (e) { this.wentFullscreen = false; }
+      }
+      this.resized();
+      await this.animate(layer, from, null);
+      // Atlas becomes the active tab, so its commands and hotkeys work
+      if (el.parentElement !== layer) layer.prepend(el);
+      this.app.workspace.setActiveLeaf(this.leaf, { focus: true });
+      if (el.parentElement !== layer) layer.prepend(el);
+      this.show();
+      this.resized();
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async minimize() {
+    if (!this.full || this.busy) return;
+    this.busy = true;
+    try {
+      const layer = this.full;
+      const view = this.view;
+      if (this.wentFullscreen && document.fullscreenElement && document.exitFullscreen) {
+        try { await document.exitFullscreen(); } catch (e) { /* fine */ }
+      }
+      this.wentFullscreen = false;
+      // the GM screen comes back behind Atlas first, so the tile is there to shrink into
+      if (view && view.leaf) this.app.workspace.setActiveLeaf(view.leaf, { focus: true });
+      await new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
+      if (this.slot) this.slot.empty();
+      await this.animate(layer, null, this.slotRect());
+      this.full = null;
+      const el = this.leaf && this.leaf.containerEl;
+      if (el && this.slot && this.slot.isConnected) {
+        this.slot.appendChild(el);
+        this.show();
+      } else {
+        this.undock();
+      }
+      layer.remove();
+      this.resized();
+      this.remember();
+    } finally {
+      this.busy = false;
+    }
+    this.sync();
+  }
+
+  /** Leave full screen at once (plugin unloading, GM screen closed). */
+  dropFull() {
+    const layer = this.full;
+    this.full = null;
+    if (!layer) return;
+    const el = this.leaf && this.leaf.containerEl;
+    if (el && el.parentElement === layer) this.undock();
+    layer.remove();
+    if (this.wentFullscreen && document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+    this.wentFullscreen = false;
+  }
+
+  destroy() {
+    this.dropFull();
+    if (this.isDocked() || this.isOursOrphan()) this.undock();
+    this.unwatch();
+  }
+}
+
 class GmScreenView extends ItemView {
   constructor(leaf, plugin) {
     super(leaf);
@@ -3313,6 +3813,7 @@ class GmScreenView extends ItemView {
   }
 
   async onClose() {
+    if (this.plugin.atlas) this.plugin.atlas.viewClosed(this);
     this.unloadTiles();
     [...this.popups].forEach((p) => this.closePopup(p));
   }
@@ -3540,6 +4041,7 @@ class GmScreenView extends ItemView {
     m.addItem((it) => it.setTitle("Dice tray").setIcon(TILE_ICONS.dice).onClick(() => this.plugin.addTile({ type: "dice" })));
     m.addItem((it) => it.setTitle("Note…").setIcon("file-text").onClick(() => new ListPicker(this.app, this.app.vault.getMarkdownFiles().slice().sort((a, b) => b.stat.mtime - a.stat.mtime), (f) => f.path.replace(/\.md$/, ""), (f) => this.plugin.addNoteWithPicker(f), "Pick a note").open()));
     m.addItem((it) => it.setTitle("Map…").setIcon("map").onClick(() => this.plugin.pickMapImage()));
+    if (this.app.plugins && this.app.plugins.plugins && this.app.plugins.plugins["atlas-vtt"]) m.addItem((it) => it.setTitle("Atlas").setIcon(TILE_ICONS.atlas).onClick(() => this.plugin.addAtlasTile()));
     m.addItem((it) => it.setTitle("Sticky note").setIcon(TILE_ICONS.sticky).onClick(() => this.plugin.addTile({ type: "sticky" })));
     m.addItem((it) => it.setTitle("Checklist").setIcon(TILE_ICONS.checklist).onClick(() => this.plugin.addTile({ type: "checklist", items: [] })));
     m.addItem((it) => it.setTitle("Table (editable)").setIcon(TILE_ICONS.grid).onClick(() => this.plugin.addTile({ type: "grid", ...newGridSpec() })));
@@ -4093,6 +4595,24 @@ class GmScreenView extends ItemView {
     }
     for (const t of sc.tiles) this.renderTile(t);
     this.sizeBoard();
+    if (this.plugin.atlas) this.plugin.atlas.afterRender();
+  }
+
+  /** The Atlas VTT scene, shown live in the tile. Atlas keeps its one scene
+   *  view as a normal tab; only that view's box is moved in here. The small
+   *  view is a preview: the button (or a double-click) maximizes it. */
+  renderAtlas(body, t) {
+    body.addClass("gms-atlas-body");
+    const dock = this.plugin.atlas;
+    const slot = body.createDiv({ cls: "gms-atlas-slot" });
+    slot.dataset.tileId = t.id;
+    const shield = body.createDiv({ cls: "gms-atlas-shield" });
+    const btn = shield.createEl("button", { cls: "clickable-icon gms-atlas-max", attr: { "aria-label": "Maximize Atlas" } });
+    setIcon(btn, "maximize-2");
+    btn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    btn.onclick = (e) => { e.stopPropagation(); dock.maximize(); };
+    shield.addEventListener("dblclick", () => dock.maximize());
+    dock.dock(slot, this, t);
   }
 
   sizeBoard() {
@@ -4133,6 +4653,7 @@ class GmScreenView extends ItemView {
     if (t.type === "dice") return "Dice tray";
     if (t.type === "checklist") return "Checklist";
     if (t.type === "grid") return "Table";
+    if (t.type === "atlas") return "Atlas";
     if (t.type === "sound") return t.title || "Soundboard";
     if (t.type === "tables") return t.title || "Random tables";
     if (t.type === "clocks") return t.title || (t.path ? `Clocks – ${t.path.split("/").pop().replace(/\.md$/, "")}` : "Clocks & timers");
@@ -4221,6 +4742,7 @@ class GmScreenView extends ItemView {
     else if (t.type === "sticky") this.renderSticky(body, t, title);
     else if (t.type === "checklist") this.renderChecklist(body, t);
     else if (t.type === "grid") this.renderGrid(body, t);
+    else if (t.type === "atlas") this.renderAtlas(body, t);
     else if (t.type === "sound") this.renderSound(body, t);
     else if (t.type === "clocks") this.renderClocks(body, t);
     else if (t.type === "tables") this.renderTables(body, t);
@@ -4251,6 +4773,10 @@ class GmScreenView extends ItemView {
       m.addItem((it) => it.setTitle("Done – create session note…").setIcon("check").onClick(() => new NewSessionModal(this.plugin, this.plugin.settings.diary.draft).open()));
       m.addItem((it) => it.setTitle("Add notes to an existing note…").setIcon("file-plus").onClick(() =>
         this.plugin.pickSession((f) => this.plugin.appendNotes(f, this.plugin.settings.diary.draft))));
+    }
+    if (t.type === "atlas") {
+      m.addItem((it) => it.setTitle("Choose scene…").setIcon("map").onClick(() => this.plugin.atlas.pickScene()));
+      m.addSeparator();
     }
     if (t.type === "tables") {
       m.addItem((it) => it.setTitle("Add table…").setIcon("plus").onClick(() => this.plugin.pickRandomTable(t)));
@@ -5703,6 +6229,11 @@ class GmScreenPlugin extends Plugin {
     this.saveSoon = debounce(() => this.saveSettings(), 400, true);
 
     this.registerView(VIEW_TYPE, (leaf) => new GmScreenView(leaf, this));
+    this.atlas = new AtlasDock(this);
+    this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => this.atlas.onActiveLeaf(leaf)));
+    this.registerEvent(this.app.workspace.on("layout-change", () => this.atlas.check()));
+    this.registerInterval(window.setInterval(() => this.atlas.tick(), 1000));
+    this.addCommand({ id: "atlas-toggle", name: "Atlas: maximize / back to the GM screen", callback: () => this.atlas.toggle() });
     this.registerHoverLinkSource(VIEW_TYPE, { display: "Game Master Interactive Screen", defaultMod: true });
     this.addRibbonIcon("shield", "Open Game Master Interactive Screen", () => this.activate());
 
@@ -5850,6 +6381,7 @@ class GmScreenPlugin extends Plugin {
   }
 
   onunload() {
+    if (this.atlas) this.atlas.destroy();
     const ri = this.ri();
     if (ri && this.rollerHook && typeof ri.setRoller === "function") ri.setRoller(null);
     if (this.cards) this.cards.destroy();
@@ -6189,6 +6721,7 @@ class GmScreenPlugin extends Plugin {
     s.dice = Object.assign(clone(DEFAULT_SETTINGS.dice), data.dice || {});
     s.sound = Object.assign(clone(DEFAULT_SETTINGS.sound), data.sound || {});
     s.session = Object.assign(clone(DEFAULT_SETTINGS.session), data.session || {});
+    s.atlas = Object.assign(clone(DEFAULT_SETTINGS.atlas), data.atlas || {});
     if (!Array.isArray(s.screens) || !s.screens.length) {
       // First run, or moving over from the sidebar version (party + pins)
       const tiles = [];
@@ -6238,6 +6771,13 @@ class GmScreenPlugin extends Plugin {
     await this.saveData(this.settings);
   }
 
+  /** Add → Atlas scene: one per screen (Atlas has one scene view). */
+  async addAtlasTile() {
+    const sc = this.activeScreen();
+    const has = sc.tiles.find((t) => t.type === "atlas");
+    if (has) return new Notice("This screen already shows Atlas.");
+    await this.addTile({ type: "atlas" });
+  }
   views() {
     return this.app.workspace.getLeavesOfType(VIEW_TYPE).map((l) => l.view).filter((v) => v instanceof GmScreenView);
   }
@@ -7371,6 +7911,21 @@ class GmScreenSettingTab extends PluginSettingTab {
       }));
 
     /* Session timer */
+    if (this.app.plugins && this.app.plugins.plugins && this.app.plugins.plugins["atlas-vtt"]) {
+      new Setting(el).setName("Atlas scene").setHeading();
+      new Setting(el)
+        .setName("Full screen when maximized")
+        .setDesc("Maximizing the Atlas scene also puts Obsidian in full screen, so the scene fills the whole monitor. Going back to the GM screen leaves full screen again.")
+        .addToggle((tg) => tg.setValue(!!this.plugin.settings.atlas.fullscreen).onChange(async (v) => { this.plugin.settings.atlas.fullscreen = v; await this.plugin.saveSettings(); }));
+      new Setting(el)
+        .setName("Animation length")
+        .setDesc("How long maximizing and minimizing takes, in milliseconds. 0 = no animation.")
+        .addText((tx) => tx.setValue(String(this.plugin.settings.atlas.speed)).onChange(async (v) => {
+          const n = Math.max(0, Math.min(2000, parseInt(v, 10) || 0));
+          this.plugin.settings.atlas.speed = n;
+          await this.plugin.saveSettings();
+        }));
+    }
     new Setting(el).setName("Session timer").setHeading();
     new Setting(el)
       .setName("Session length")
@@ -7454,5 +8009,7 @@ module.exports = GmScreenPlugin;
 module.exports.__test = {
   norm, scoreEntry, computeSlots, stripLink, getPath, flattenValues, toInt, PRESETS,
   parseFormula, rollFormula, withAdvantage, critOf, breakdown, resultFromDiceRoller, visualDice, SHAPES, DiceStage,
-  PartyReader, ResponsiveNotes, rollContext, rollWhat, snapResize, screenToJson, screenFromJson, SoundBoard, SoundPadModal, padKind, padLoops, isAudio, noteParts, notePartMarkdown, NotePartPicker, combineFights, markersCandidates, imageFromMarkers, imageMapMarkdown, spellEffectKind, noteTablesIn, tableIdUnderHeading, humanizeTable, promptPrefix, parseLoot, splitCoins, plainResult, slugParty, STARTER_TABLES, STARTER_FILES, LootHandoutModal, parseClocks, ckRemovePart, ckSetFill, ckSetValue, ckAdd, findClockBlocks, replaceClockBlock, parseDuration, hms, hm, insertNotes, spellcasting, findInitiativeBlock, combatBlock, extractSection, findMapBlocks, mapMarkdown, pickMap, cleanHeading, fillTokens, lastSessionNumber, padNum, cleanFileName, freeSpot, tileBox, isOpenTile, snapToTiles,
+  PartyReader, ResponsiveNotes, rollContext, rollWhat, snapResize, screenToJson, screenFromJson, SoundBoard, SoundPadModal, padKind, padLoops, isAudio, noteParts, notePartMarkdown, NotePartPicker, combineFights, AtlasDock, markersCandidates, imageFromMarkers, imageMapMarkdown, spellEffectKind, noteTablesIn, tableIdUnderHeading, humanizeTable, promptPrefix, parseLoot, splitCoins, plainResult, slugParty, STARTER_TABLES, STARTER_FILES, LootHandoutModal, parseClocks, ckRemovePart, ckSetFill, ckSetValue, ckAdd, findClockBlocks, replaceClockBlock, parseDuration, hms, hm, insertNotes, spellcasting, findInitiativeBlock, combatBlock, extractSection, findMapBlocks, mapMarkdown, pickMap, cleanHeading, fillTokens, lastSessionNumber, padNum, cleanFileName, freeSpot, tileBox, isOpenTile, snapToTiles,
 };
+
+/* nosourcemap */

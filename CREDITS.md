@@ -11,6 +11,7 @@ Game Master Interactive Screen is a separate plugin with its own code. It works 
 | TTRPG Tools – Player Screen | Jareika | Used by Roll for Initiative to show the fight to players |
 | Tabletop Clocks | Bananafest Destiny | The ` ```clocks ``` ` text format (progress clocks, races, counters, stopwatches). The Clocks & timers tile reads and writes the same format and fires the same events, so clocks move freely between notes and the screen |
 | Randomness | Josh | Random tables are rolled through its public API; the starter tables are ordinary Randomness generator files |
+| Atlas VTT | Fabian Urbanek | The Atlas tile shows Atlas' own scene view or dashboard inside the GM screen and maximizes it; scenes are opened the way Atlas opens them. Nothing in Atlas is changed |
 | Roll for Initiative | Majsnic | Combat bar, fights pinned to the screen, initiative and HP rolls in the dice tray, "Who takes the damage?" |
 | One DnD Character Sheet | Majsnic | Live party cards (HP, AC, passives, spell DC, conditions, spell slots) and the loot hand-out into character and party inventories |
 

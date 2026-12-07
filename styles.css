@@ -3407,3 +3407,137 @@ body.gms-narrow-note .gms-note-host .mobile-nav-menu-overlay .mobile-nav-menu-sh
   padding: 4px 26px 4px 6px;
 }
 .gms-tile-grid .gms-tile-resize { cursor: ns-resize; }
+
+/* ---------------- Atlas VTT scene tile ---------------- */
+
+.gms-tile-body.gms-atlas-body {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+  background: var(--background-primary);
+}
+
+.gms-atlas-slot {
+  position: absolute;
+  inset: 0;
+}
+
+/* Atlas' own scene view, moved in here */
+.gms-atlas-slot > .workspace-leaf,
+.gms-atlas-full > .workspace-leaf {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* the small view is a preview: no tab header, and clicks don't reach Atlas */
+.gms-atlas-slot > .workspace-leaf .view-header {
+  display: none;
+}
+
+.gms-atlas-shield {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  cursor: zoom-in;
+}
+
+.gms-atlas-max,
+.gms-atlas-min {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-m);
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  transition: opacity 150ms ease, transform 150ms ease, background-color 150ms ease;
+}
+
+.gms-atlas-max svg,
+.gms-atlas-min svg {
+  width: 18px;
+  height: 18px;
+}
+
+.gms-atlas-max:hover,
+.gms-atlas-min:hover {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  transform: scale(1.08);
+}
+
+/* the maximize button shows when the pointer is over the scene */
+.gms-atlas-max {
+  opacity: 0;
+}
+
+.gms-atlas-shield:hover .gms-atlas-max,
+.gms-atlas-max:focus-visible {
+  opacity: 1;
+}
+
+.gms-atlas-msg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+/* above the click shield, so its button can be pressed */
+.gms-atlas-choose {
+  z-index: 3;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gms-atlas-msg.is-error {
+  color: var(--text-error);
+}
+
+/* maximized: the scene covers the whole window */
+.gms-atlas-full {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--layer-popover, 30) - 1);
+  overflow: hidden;
+  transform-origin: 0 0;
+  background: var(--background-primary);
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.5);
+}
+
+/* Atlas has its own cheat-sheet button in the very corner: sit just left of it */
+.gms-atlas-full .gms-atlas-min {
+  z-index: 5;
+  right: 92px;
+  bottom: 13px;
+  width: 30px;
+  height: 30px;
+  opacity: 0.75;
+}
+
+.gms-atlas-full .gms-atlas-min:hover {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gms-atlas-max,
+  .gms-atlas-min {
+    transition: none;
+  }
+}

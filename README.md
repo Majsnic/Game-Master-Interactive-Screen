@@ -1,9 +1,9 @@
 # Game Master Interactive Screen
 
-A **GM screen for [Obsidian](https://obsidian.md)**. Build tabbed screens out of tiles you place anywhere, such as notes, maps, your party's live stats, a dice tray, session notes, sticky notes, a soundboard, clocks and random tables, and run your game from one tab.
+A **GM screen for [Obsidian](https://obsidian.md)**. Build tabbed screens out of tiles you place anywhere, such as notes, maps, your party's live stats, a dice tray, session notes, sticky notes, editable tables, a soundboard, clocks, random tables and your live **Atlas VTT** scene, and run your game from one tab.
 
 - **System-agnostic.** It works with any game. With **One DnD Character Sheet** and **Roll for Initiative** it also knows your party's HP, AC, spell slots and the running fight.
-- **Everything stays in your vault.** Notes are shown, not copied. Sticky notes, checklists, soundboard buttons and clock tiles live only on the screen.
+- **Everything stays in your vault.** Notes are shown, not copied. Sticky notes, checklists, editable tables, soundboard buttons and clock tiles live only on the screen.
 
 ![A session screen: party cards, a zoomable map, clocks and the session timer, dice tray, random tables, a checklist, a sticky note and the soundboard](screenshots/hero.png)
 
@@ -73,6 +73,17 @@ Roll on the starter loot tables (or your own **Randomness** / Atlas VTT tables),
 - **Sticky notes**: paper look in five colours, handwriting font, ruled lines, text that scales with the note.
 - **Checklist**: a clipboard on a wood board, so it's easy to find. Press Enter to add an item, tick it off, and see the done count. Tile menu: *Untick everything*, *Remove ticked items*.
 
+### Editable tables
+- A table you type into right on the screen: **text**, **number** and **checkbox** columns, with column widths you can drag. Handy for HP of minions, watch rotations, faction standings or anything you'd scribble on paper.
+- Tile menu: add rows and columns, **edit or copy it as Markdown**, untick everything and reset numbers to 0, clear all rows.
+
+### Atlas VTT
+- **Atlas tile** (*Add → Atlas*): your live Atlas scene inside a tile on the GM screen. When no scene is open, it shows **Atlas' dashboard** (campaigns, scenes, compendium) instead, and it switches by itself when a scene is opened or closed.
+- Hover the tile and click **maximize** in its bottom-right corner: the tile grows with an animation until Atlas fills the whole window. Open a scene from the full-size dashboard and the view switches straight to it.
+- **Minimize** (bottom-right, next to Atlas' cheat-sheet button) shrinks it back into its tile, and you're on the GM screen again. One hotkey can do both: *Atlas: maximize / back to the GM screen*.
+- Optional: Obsidian goes **full screen** while Atlas is maximized, so the scene covers the whole monitor.
+- It's Atlas' own view, not a copy: the player window, Atlas' tools and Roll for Initiative's Atlas sync work as usual.
+
 ### Soundboard
 - **Stream Deck-style buttons**, each playing one audio file, a whole folder (in order or shuffled) or a direct web link.
 - Three kinds:
@@ -129,6 +140,7 @@ Game Master Interactive Screen is **not in the Community plugins list yet**.
 | TTRPG Tools – Time | In-game date and time on the Clocks & timers tile |
 | Tabletop Clocks | Same clock format: clocks move freely between notes and the screen |
 | Randomness | Random tables and the starter loot tables |
+| Atlas VTT | The Atlas tile: your live scene or Atlas' dashboard, maximized with one click |
 
 ---
 
@@ -176,7 +188,7 @@ plugin.registerEvent(app.workspace.on("game-master-screen:rolled", (r) => {
 
 ## Credits
 
-Thanks to the authors of the plugins this screen works with: Jeremy Valentine (Dice Roller, Fantasy Statblocks), Jareika (TTRPG Tools – Maps, Time and Player Screen), Bananafest Destiny (Tabletop Clocks) and Josh (Randomness). None of their code is bundled. See [CREDITS.md](CREDITS.md).
+Thanks to the authors of the plugins this screen works with: Jeremy Valentine (Dice Roller, Fantasy Statblocks), Jareika (TTRPG Tools – Maps, Time and Player Screen), Bananafest Destiny (Tabletop Clocks), Josh (Randomness) and Fabian Urbanek (Atlas VTT). None of their code is bundled. See [CREDITS.md](CREDITS.md).
 
 ## Disclaimer
 
