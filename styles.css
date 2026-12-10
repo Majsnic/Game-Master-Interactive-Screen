@@ -1583,7 +1583,11 @@ body.gms-dice-in-tray .renderer-container {
   font-size: var(--font-ui-small);
   font-variant-numeric: tabular-nums;
   text-align: left;
-  columns: 2;
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  grid-template-rows: repeat(var(--gms-list-rows, 6), auto);
+  grid-auto-flow: column;
+  justify-content: center;
   column-gap: 16px;
 }
 
@@ -2826,10 +2830,6 @@ body.gms-narrow-note .gms-note-host .mobile-nav-menu-overlay .mobile-nav-menu-sh
   align-items: baseline;
 }
 
-.gms-ck-help-row {
-  display: contents;
-}
-
 .gms-ck-help .gms-ck-help-ex {
   white-space: nowrap;
   cursor: pointer;
@@ -3351,7 +3351,7 @@ body.gms-narrow-note .gms-note-host .mobile-nav-menu-overlay .mobile-nav-menu-sh
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.gms-grid-table td:has(> textarea) { vertical-align: top; }
+.gms-grid-table td.gms-grid-textcell { vertical-align: top; }
 .gms-grid-num { min-width: 84px; }
 .gms-grid-checkcell { min-width: 34px; }
 

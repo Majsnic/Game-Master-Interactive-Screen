@@ -2,6 +2,13 @@
 
 All notable changes to Game Master Interactive Screen. Newest first.
 
+## 1.2.1 – 2026-12-10
+### Fixed
+- Cleared the three CSS warnings from Obsidian's automated plugin check; nothing looks or works differently:
+  - the dice tray's list of several results uses a two-column grid instead of CSS multi-column;
+  - the clocks cheat sheet no longer uses `display: contents`;
+  - text cells in editable tables get their alignment from a class instead of `:has()`.
+
 ## 1.2.0 – 2026-12-05
 ### Added
 - **Atlas tile** (needs Atlas VTT). *Add → Atlas* shows Atlas live inside a tile on the GM screen:

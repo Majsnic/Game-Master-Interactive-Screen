@@ -5291,6 +5291,7 @@ class GmScreenView extends ItemView {
               focusCell(ri + 1, ci);
             });
           } else {
+            td.addClass("gms-grid-textcell");
             const inp = td.createEl("textarea", { cls: "gms-grid-in gms-grid-text", attr: { rows: "1", "data-r": String(ri), "data-c": String(ci) } });
             inp.value = v == null ? "" : String(v);
             isolate(inp);
@@ -5618,7 +5619,8 @@ class GmScreenView extends ItemView {
     ];
     const tbl = help.createDiv({ cls: "gms-ck-help-rows" });
     for (const [ex, desc] of rows) {
-      const r = tbl.createDiv({ cls: "gms-ck-help-row" });
+      // example and description go straight into the two-column grid
+      const r = tbl;
       const code = r.createEl("code", { cls: "gms-ck-help-ex", text: ex, attr: { "aria-label": "Put this in the add box" } });
       code.onclick = () => { input.value = input.value.trim() ? `${input.value.trim()}; ${ex}` : ex; input.focus(); };
       r.createDiv({ cls: "gms-ck-help-desc", text: desc });
@@ -6111,6 +6113,8 @@ class GmScreenView extends ItemView {
         const list = result.createDiv({ cls: "gms-dice-result-list" });
         for (const r of rows.slice(0, 12)) list.createDiv({ text: `${r.label}: ${r.total}` });
         if (rows.length > 12) list.createDiv({ text: `+ ${rows.length - 12} more` });
+        // two columns filled top to bottom (a grid, so no CSS multi-column)
+        list.style.setProperty("--gms-list-rows", String(Math.max(1, Math.ceil(list.childElementCount / 2))));
         result.addClass("is-shown");
       },
       history: renderHistory,
